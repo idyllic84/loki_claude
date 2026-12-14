@@ -1,16 +1,20 @@
 /**
- * Windows WAM (Web Account Manager) token acquisition. The MSAL broker runs in a
- * short-lived helper process with `windowsHide: true`, so no console window appears.
+ * Microsoft Entra token acquisition.
+ *
+ * Authentication order: Windows WAM Broker -> Browser Loopback PKCE -> Device Code Flow.
+ * Runs in a short-lived helper process with `windowsHide: true`, so no console window appears.
  */
 
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { existsSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { AUTHORITY, CLIENT_ID, LOKI_RESOURCE, loadState, saveState } from "./config.mjs";
+import { AUTHORITY, CLIENT_ID, LOKI_RESOURCE, getMsalCachePath, loadState, saveState } from "./config.mjs";
 
 const execFileAsync = promisify(execFile);
 const HELPER = join(dirname(fileURLToPath(import.meta.url)), "wam-helper.mjs");
+const EVENT_PREFIX = "__LOKI_AUTH_EVENT__";
 const REFRESH_SKEW_SEC = 5 * 60;
 
 function resolveNodeExecutable() {
@@ -18,28 +22,90 @@ function resolveNodeExecutable() {
 	return process.platform === "win32" ? "node.exe" : "node";
 }
 
-async function runHelper(args, timeoutMs, signal) {
-	if (process.platform !== "win32") {
-		throw new Error("Microsoft Entra sign-in requires Windows (WAM broker).");
-	}
-	let stdout;
-	let stderr;
-	try {
-		({ stdout, stderr } = await execFileAsync(resolveNodeExecutable(), [HELPER, ...args], {
+function runHelper(args, timeoutMs, preferredMethod, options = {}) {
+	return new Promise((resolve, reject) => {
+		const child = spawn(resolveNodeExecutable(), [HELPER, ...args], {
 			windowsHide: true,
-			timeout: timeoutMs,
-			signal,
-			env: { ...process.env, LOKI_CLIENT_ID: CLIENT_ID, LOKI_RESOURCE: LOKI_RESOURCE, LOKI_AUTHORITY: AUTHORITY },
-		}));
-	} catch (error) {
-		const out = error?.stdout;
-		if (!out?.trim()) throw error;
-		stdout = out;
-		stderr = error?.stderr ?? "";
-	}
-	const lastLine = stdout.trim().split(/\r?\n/).pop()?.trim();
-	if (!lastLine) throw new Error(`Empty output from the WAM helper. ${stderr}`.trim());
-	return JSON.parse(lastLine);
+			stdio: ["ignore", "pipe", "pipe"],
+			env: {
+				...process.env,
+				LOKI_CLIENT_ID: CLIENT_ID,
+				LOKI_RESOURCE: LOKI_RESOURCE,
+				LOKI_AUTHORITY: AUTHORITY,
+				LOKI_MSAL_CACHE_PATH: getMsalCachePath(),
+				...(preferredMethod ? { LOKI_PREFERRED_METHOD: preferredMethod } : {}),
+			},
+		});
+
+		let stdout = "";
+		let stderr = "";
+		let stderrBuf = "";
+		let settled = false;
+
+		const done = (err, value) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			options.signal?.removeEventListener("abort", onAbort);
+			if (err) reject(err);
+			else resolve(value);
+		};
+
+		const onAbort = () => {
+			child.kill();
+			done(new Error("Authentication aborted."));
+		};
+		if (options.signal?.aborted) {
+			child.kill();
+			done(new Error("Authentication aborted."));
+			return;
+		}
+		options.signal?.addEventListener("abort", onAbort, { once: true });
+
+		const timer = setTimeout(() => {
+			child.kill();
+			done(new Error("Authentication timed out."));
+		}, timeoutMs);
+		timer.unref?.();
+
+		child.stdout.on("data", (chunk) => {
+			stdout += chunk.toString("utf8");
+		});
+		child.stderr.on("data", (chunk) => {
+			stderrBuf += chunk.toString("utf8");
+			const lines = stderrBuf.split(/\r?\n/);
+			stderrBuf = lines.pop() ?? "";
+			for (const line of lines) {
+				if (line.startsWith(EVENT_PREFIX)) {
+					try {
+						options.onPrompt?.(JSON.parse(line.slice(EVENT_PREFIX.length)));
+					} catch {}
+				} else if (line) {
+					stderr += `${line}\n`;
+				}
+			}
+		});
+		child.on("error", (err) => done(err));
+		child.on("close", () => {
+			if (stderrBuf.startsWith(EVENT_PREFIX)) {
+				try {
+					options.onPrompt?.(JSON.parse(stderrBuf.slice(EVENT_PREFIX.length)));
+				} catch {}
+			} else if (stderrBuf) {
+				stderr += stderrBuf;
+			}
+			const lastLine = stdout.trim().split(/\r?\n/).pop()?.trim();
+			if (!lastLine) {
+				done(new Error(`Empty output from the auth helper. ${stderr}`.trim()));
+				return;
+			}
+			try {
+				done(null, JSON.parse(lastLine));
+			} catch {
+				done(new Error(`Invalid JSON output from the auth helper. ${stderr}`.trim()));
+			}
+		});
+	});
 }
 
 export async function detectWindowsUpn(signal) {
@@ -55,27 +121,46 @@ export async function detectWindowsUpn(signal) {
 
 /**
  * Acquire a Loki access token.
- * `mode`: `silent` (cache, then silent SSO), `interactive` (silent first, then WAM UI)
- * or `interactive_only` (Windows account picker).
+ * `mode`: `silent`, `interactive` (WAM -> browser PKCE -> device code),
+ * `interactive_only` (account picker), `browser`, or `device_code`.
  */
-export async function acquireWamToken(mode, loginHint, signal) {
+export async function acquireWamToken(mode, loginHint, signalOrOptions) {
+	const options =
+		signalOrOptions && typeof signalOrOptions === "object" && "aborted" in signalOrOptions
+			? { signal: signalOrOptions }
+			: signalOrOptions || {};
+
 	const nowSec = Math.floor(Date.now() / 1000);
 	const state = loadState();
-	const hint = loginHint || state.account || (await detectWindowsUpn(signal));
+	const hint =
+		mode === "interactive_only" || mode === "device_code"
+			? undefined
+			: loginHint || state.account || (await detectWindowsUpn(options.signal));
 	const sameAccount = !loginHint || (state.account && state.account.toLowerCase() === loginHint.toLowerCase());
 
 	if (mode === "silent" && state.accessToken && state.expiresAt && nowSec + REFRESH_SKEW_SEC < state.expiresAt && sameAccount) {
-		return { accessToken: state.accessToken, expiresAt: state.expiresAt, account: state.account || hint || "m365-user" };
+		return {
+			accessToken: state.accessToken,
+			expiresAt: state.expiresAt,
+			account: state.account || hint || "m365-user",
+			authMethod: state.authMethod,
+		};
 	}
 
-	const parsed = await runHelper([mode, mode === "interactive_only" ? "" : hint || ""], mode === "silent" ? 25_000 : 180_000, signal);
+	const timeoutMs = mode === "silent" ? 25_000 : mode === "device_code" ? 300_000 : 180_000;
+	const parsed = await runHelper([mode, hint || ""], timeoutMs, state.authMethod, options);
 	if (typeof parsed.error === "string" || typeof parsed.access_token !== "string" || typeof parsed.exp !== "number") {
-		throw new Error(typeof parsed.error === "string" ? parsed.error : "Invalid response from the WAM helper.");
+		throw new Error(typeof parsed.error === "string" ? parsed.error : "Invalid response from the auth helper.");
 	}
+	const authMethod =
+		parsed.auth_method === "wam" || parsed.auth_method === "browser" || parsed.auth_method === "device_code"
+			? parsed.auth_method
+			: state.authMethod;
 	const token = {
 		accessToken: parsed.access_token,
 		expiresAt: parsed.exp,
 		account: typeof parsed.account === "string" ? parsed.account : hint || "m365-user",
+		authMethod,
 	};
 	saveState(token);
 	return token;
@@ -86,5 +171,11 @@ export function getValidToken(signal) {
 }
 
 export function clearToken() {
-	saveState({ accessToken: undefined, expiresAt: undefined });
+	saveState({ accessToken: undefined, expiresAt: undefined, authMethod: undefined });
+	const cachePath = getMsalCachePath();
+	if (existsSync(cachePath)) {
+		try {
+			unlinkSync(cachePath);
+		} catch {}
+	}
 }

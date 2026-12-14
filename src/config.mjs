@@ -74,6 +74,10 @@ export function getStatePath() {
 	return process.env.LOKI_CLAUDE_STATE || join(getClaudeDir(), "loki-state", "config.json");
 }
 
+export function getMsalCachePath() {
+	return join(dirname(getStatePath()), "msal-cache.json");
+}
+
 function readJson(path) {
 	if (!existsSync(path)) return {};
 	try {
@@ -91,6 +95,10 @@ export function loadState() {
 	return {
 		endpoint: text(raw.endpoint)?.replace(/\/+$/, "") ?? DEFAULT_UPSTREAM,
 		account: text(raw.account),
+		authMethod:
+			raw.authMethod === "wam" || raw.authMethod === "browser" || raw.authMethod === "device_code"
+				? raw.authMethod
+				: undefined,
 		accessToken: text(raw.accessToken),
 		expiresAt: typeof raw.expiresAt === "number" ? raw.expiresAt : undefined,
 		conversationId: text(raw.conversationId),

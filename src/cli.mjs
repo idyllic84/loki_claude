@@ -3,7 +3,7 @@
  * Command backend for the plugin's slash commands. The hooks module runs it with
  * `node src/cli.mjs <command> [args]` and prints its stdout in the transcript.
  *
- *   login [account | picker]   Sign in and point Claude Code at Loki
+ *   login [account | picker | browser | device-code]  Sign in and point Claude Code at Loki
  *   endpoint [prod|msit|df|url] Show or switch the Loki endpoint
  *   usage                       Show cloud quota and usage
  *   sync                        Refresh the live model lineup (session start)
@@ -53,8 +53,25 @@ function describeRemoved(removed) {
 
 async function login(args) {
 	const choice = args[0]?.trim();
-	const picker = choice?.toLowerCase() === "picker";
-	const token = await acquireWamToken(picker ? "interactive_only" : "interactive", picker ? undefined : choice || undefined);
+	const low = choice?.toLowerCase();
+	let mode = "interactive";
+	let hint;
+	if (low === "picker" || low === "--picker") mode = "interactive_only";
+	else if (low === "browser" || low === "--browser") mode = "browser";
+	else if (low === "device-code" || low === "--device-code" || low === "device_code") mode = "device_code";
+	else if (choice) hint = choice;
+
+	const token = await acquireWamToken(mode, hint, {
+		onPrompt: (ev) => {
+			if (ev.type === "fallback") {
+				process.stderr.write(`[loki] ${ev.from} unavailable; falling back to ${ev.to}...\n`);
+			} else if (ev.type === "browser_url") {
+				process.stderr.write(`[loki] Opened browser for Microsoft Entra sign-in.\n[loki] URL: ${ev.url}\n`);
+			} else if (ev.type === "device_code") {
+				process.stderr.write(`\n[loki] ${ev.message || `Open ${ev.verificationUri} and enter code ${ev.userCode}`}\n\n`);
+			}
+		},
+	});
 	const { models, removed } = await configureClaude({ token });
 	const endpoint = loadState().endpoint;
 	return [

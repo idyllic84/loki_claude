@@ -38,7 +38,7 @@ export function register(on) {
 			await useSessionConversationId($);
 		} catch {}
 		try {
-			await $.command.register({ name: 'loki-login', description: 'Sign in to Loki with Microsoft Entra (Windows SSO)', argumentHint: '[account | picker]' });
+			await $.command.register({ name: 'loki-login', description: 'Sign in to Loki with Microsoft Entra (WAM, browser PKCE, or device code)', argumentHint: '[account | picker | browser | device-code]' });
 			await $.command.register({ name: 'loki-endpoint', description: 'Show or switch the Loki endpoint', argumentHint: '[prod | msit | df | https://...]' });
 			await $.command.register({ name: 'loki-usage', description: 'Show Loki cloud quota and usage' });
 			await $.command.register({ name: 'loki-logout', description: 'Sign out of Loki and restore previous settings' });
