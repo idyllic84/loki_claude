@@ -78,6 +78,10 @@ export function getMsalCachePath() {
 	return join(dirname(getStatePath()), "msal-cache.json");
 }
 
+export function getErrorLogPath() {
+	return join(dirname(getStatePath()), "errors.log");
+}
+
 function readJson(path) {
 	if (!existsSync(path)) return {};
 	try {

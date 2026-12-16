@@ -4,6 +4,7 @@
  */
 
 import { DEFAULT_UPSTREAM, LOKI_HEADERS } from "./config.mjs";
+import { extractLokiTrace, formatLokiTrace, recordLokiError } from "./trace.mjs";
 
 /** Claude Code spells versions with hyphens (`claude-opus-5-5`); Loki uses dots (`claude-opus-5.5`). */
 export function toAnthropicId(lokiId) {
@@ -21,7 +22,11 @@ export async function fetchLokiModels(token, baseUrl = DEFAULT_UPSTREAM, signal)
 	});
 	if (!response.ok) {
 		await response.body?.cancel();
-		throw new Error(`Loki GET /models failed: HTTP ${response.status}.`);
+		const trace = extractLokiTrace(response.headers);
+		const suffix = formatLokiTrace(trace);
+		const baseMsg = `Loki GET /models failed: HTTP ${response.status}.`;
+		recordLokiError({ operation: "GET /models", endpoint: normalized, status: response.status, trace, message: baseMsg });
+		throw new Error(`${baseMsg}${suffix ? ` ${suffix}` : ""}`);
 	}
 	const body = await response.json();
 	if (!body || !Array.isArray(body.data)) throw new Error("Invalid Loki /models response format.");

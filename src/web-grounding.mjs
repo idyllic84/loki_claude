@@ -3,6 +3,7 @@
  */
 
 import { DEFAULT_UPSTREAM, LOKI_HEADERS } from "./config.mjs";
+import { extractLokiTrace, formatLokiTrace, recordLokiError } from "./trace.mjs";
 
 export function buildMcpUrl(baseUrl) {
 	const url = new URL(baseUrl || DEFAULT_UPSTREAM);
@@ -41,7 +42,11 @@ export async function requestWebGroundingMcp(token, baseUrl, method, params = {}
 	if (!response.ok) {
 		// Never forward arbitrary HTTP error bodies that may echo credentials.
 		await response.body?.cancel();
-		throw new Error(`Loki WebGrounding ${method} failed: HTTP ${response.status}.`);
+		const trace = extractLokiTrace(response.headers);
+		const suffix = formatLokiTrace(trace);
+		const baseMsg = `Loki WebGrounding ${method} failed: HTTP ${response.status}.`;
+		recordLokiError({ operation: `POST /tools/web/mcp (${method})`, endpoint: baseUrl, status: response.status, trace, message: baseMsg });
+		throw new Error(`${baseMsg}${suffix ? ` ${suffix}` : ""}`);
 	}
 	let payload;
 	if (response.headers.get("content-type")?.includes("text/event-stream")) {

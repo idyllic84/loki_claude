@@ -119,6 +119,7 @@ Run `/loki-login picker` and select a corporate account with Loki access.
 ## Privacy & Uninstall
 
 - Sign-in state and cached tokens are stored in `~/.claude/loki-state/config.json` (and `~/.claude/loki-state/msal-cache.json` for non-WAM refresh tokens). Do not share or commit these files.
+- Failed Loki plugin API requests record non-sensitive trace metadata (`request-id`, `x-correlationid`, `ms-cv`, `conversation-id`) in `~/.claude/loki-state/errors.log`.
 - Signing in updates `~/.claude/settings.json` with Loki's `apiKeyHelper`, `env.ANTHROPIC_BASE_URL`, `env.ANTHROPIC_CUSTOM_HEADERS`, `modelOverrides`, and `modelPicker`, and disables Loki-incompatible beta features (`/advisor` and refusal fallback); no token is written to `settings.json`. Running `/loki-logout` restores your previous settings from backup.
 - Do not include unauthorized data in prompts, search queries, or URLs; never point `/loki-endpoint` to an untrusted host.
 

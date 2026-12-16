@@ -3,6 +3,7 @@
  */
 
 import { CREDIT_TO_USD, DEFAULT_UPSTREAM, LOKI_HEADERS, LOKI_QUOTA_API_VERSION } from "./config.mjs";
+import { extractLokiTrace, formatLokiTrace, recordLokiError } from "./trace.mjs";
 
 export async function fetchLokiQuota(token, baseUrl = DEFAULT_UPSTREAM, signal = AbortSignal.timeout(20_000)) {
 	if (!token) {
@@ -26,7 +27,11 @@ export async function fetchLokiQuota(token, baseUrl = DEFAULT_UPSTREAM, signal =
 			const code = typeof errBody?.error?.code === "string" ? errBody.error.code.trim() : "";
 			if (msg || code) detail = ` (${[code, msg].filter(Boolean).join(": ")})`;
 		} catch {}
-		throw new Error(`Loki GET /quota failed: HTTP ${response.status}${detail}.`);
+		const trace = extractLokiTrace(response.headers);
+		const suffix = formatLokiTrace(trace);
+		const baseMsg = `Loki GET /quota failed: HTTP ${response.status}${detail}.`;
+		recordLokiError({ operation: "GET /quota", endpoint: normalized, status: response.status, trace, message: baseMsg });
+		throw new Error(`${baseMsg}${suffix ? ` ${suffix}` : ""}`);
 	}
 
 	const body = await response.json();
